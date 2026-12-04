@@ -1,93 +1,182 @@
 name: Build Android
 
-# 构建 Android APK 并上传为 Artifact（保留 30 天），不直接对外发版。
-#   - 手动触发：可选 release / debug、全 ABI / 仅 arm64；冒烟测试通过后手动运行 "Publish Release" 并填 run_id。
-#   - 推 tag v*：固定 release + 全 ABI，tag 须等于 v + package.json 版本；成功后 "Publish Release" 自动排队等审批。
+# ════════════════════════════════════════════════════════════════
+# 一个文件、一个按钮、一次点击：
+#   点 Run workflow → 同步上游最新代码 → 编译正式签名 APK
+#   → 自动创建 v* tag 并发布 GitHub Release → 回写 release/version.json
+#   不需要先建 tag，不需要选任何选项，不需要第二个流程。
 #
-# 权限与安全：
-#   - 仅仓库拥有者（github.repository_owner）与发版 bot（maotoumao[bot]）可执行；actor 与 triggering_actor（重跑者）都须是二者之一。
-#     bot 只能手动运行（它没有 Contents 权限，推不了 tag），且只构建已在 master 上的提交。
-#   - release 构建绑定 android-release 环境（存放签名密钥）。该环境不设审批人，只做分支与 tag 限制
-#     （master / v1 与 tag v*；漏配 tag 规则时推 tag 的构建拿不到签名密钥）。
-#     构建产物只上传为 Artifact、不发布 Release（公开仓库的 Artifact 登录用户也能下载）；
-#     审批门放在 "Publish Release" 的 github-release 环境上。
-#   - debug 构建不绑定环境、无需签名密钥。
-#   - 原生编译走 ccache：缓存由 master 上的构建与 "Android Native Cache" 预热写入，tag 构建只读（见 .github/actions/build-android）。
-on:
-  push:
-    tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      build_type:
-        description: '构建类型（release 正式签名 / debug 调试签名）'
-        required: true
-        default: 'release'
-        type: choice
-        options:
-          - release
-          - debug
-      abi:
-        description: '目标架构（all = 全 ABI 分包 + universal；arm64-v8a = 仅 64 位真机，构建更快）'
-        required: true
-        default: 'all'
-        type: choice
-        options:
-          - all
-          - arm64-v8a
+# 以后和原作者同步：还是点这一个按钮（每次运行都会先拉上游最新覆盖本仓库，
+# 再自动套回本项目的名称与地址，所以你连文件都不用手工复制）。
+#
+# 应用名保持上游原名 MusicFree；想改名只改下面两行（清单里的下载地址会自动跟着变）。
+# ════════════════════════════════════════════════════════════════
+env:
+  APP_NAME: 'MusicFree'
+  APP_PREFIX: 'MusicFree'
+  UPSTREAM: 'dyr1980/MusicFree'
 
+on:
+  workflow_dispatch:
+
+# 推代码、发 Release、写清单都需要写权限
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-release:
-    name: Build Android (release / ${{ inputs.abi || 'all' }})
-    if: >-
-      (github.actor == github.repository_owner || github.actor == 'maotoumao[bot]') &&
-      (github.triggering_actor == github.repository_owner || github.triggering_actor == 'maotoumao[bot]') &&
-      (github.event_name == 'push' || inputs.build_type == 'release')
+  build-and-release:
+    name: 同步上游 → 编译 → 发版
     runs-on: ubuntu-latest
-    environment: android-release
 
     steps:
-      # bot 触发时只构建已在默认分支上的提交（走过 PR 的代码）；放在拉代码、取签名密钥之前
-      - name: Verify bot build source
-        if: github.actor == 'maotoumao[bot]' || github.triggering_actor == 'maotoumao[bot]'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          # 比较「本提交...默认分支」：ahead / identical 表示本提交已在默认分支上
-          status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${DEFAULT_BRANCH}" --jq '.status')
-          if [ "$status" != ahead ] && [ "$status" != identical ]; then
-            echo "::error::maotoumao[bot] can only build commits already on ${DEFAULT_BRANCH} (${GITHUB_SHA} is ${status} relative to it)."
-            exit 1
-          fi
-
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           # 拉取 cpp/taglib-engine/third_party/taglib 及其嵌套子模块
           submodules: recursive
 
-      - name: Verify tag matches package.json version
-        if: github.event_name == 'push'
-        env:
-          TAG: ${{ github.ref_name }}
-          # 与 Publish Release / Sync R2 / build-latest-manifest.mjs 同一口径：严格 semver，不收构建元数据（+）
-          TAG_PATTERN: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+      # ── 1) 同步上游：全量覆盖，再套回本项目信息 ──────────────────
+      # 本文件是同步后唯一要保留的「我方文件」，先备份到 /tmp，覆盖完再放回来
+      - name: 同步上游并套回本项目信息
         run: |
           set -euo pipefail
-          if [[ ! "$TAG" =~ $TAG_PATTERN ]]; then
-            echo "::error::Tag must look like v1.2.3 or v1.2.3-beta.1, got: ${TAG}"
-            exit 1
+          cp .github/workflows/build-android.yml /tmp/build-android.yml
+
+          git remote add upstream "https://github.com/${UPSTREAM}.git" 2>/dev/null || true
+          git fetch --depth 1 upstream master
+          git checkout FETCH_HEAD -- .
+          # 上游删掉的文件，这里也跟着删，保持与上游一致
+          git diff --diff-filter=D --name-only HEAD FETCH_HEAD | xargs -r git rm -f --
+          # 上游自己那套发版流水线对个人仓库无用（依赖 R2、GitHub App bot、受保护环境），删掉
+          git rm -f --ignore-unmatch \
+            .github/workflows/publish-release.yml \
+            .github/workflows/sync-r2.yml \
+            .github/workflows/purge-update-manifest.yml \
+            .github/workflows/pr-gate.yml \
+            .github/workflows/close-pull-requests.yml \
+            .github/workflows/android-native-cache.yml
+          cp /tmp/build-android.yml .github/workflows/build-android.yml
+          echo "已同步到上游提交：$(git log -1 --format='%h %s' FETCH_HEAD)"
+
+      - name: 套回本项目名称与地址
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess
+
+          repo = os.environ['GITHUB_REPOSITORY']            # 例如 dyr1980/MusicFree
+          app_name = os.environ['APP_NAME']
+          prefix = os.environ['APP_PREFIX']
+
+          def read(path):
+              with open(path, encoding='utf-8') as f:
+                  return f.read()
+
+          def write(path, text):
+              with open(path, 'w', encoding='utf-8') as f:
+                  f.write(text)
+
+          def sub(path, pattern, repl, expect=1):
+              """expect=None 表示「有就换、没有也行」，用于上游可能删掉的文案"""
+              text = read(path)
+              new, n = re.subn(pattern, repl, text, flags=re.S)
+              if expect is not None and n != expect:
+                  raise SystemExit(f'{path}: 期望命中 {expect} 处，实际 {n} 处 —— 上游可能改了结构，先人工看一下')
+              if n > 1:
+                  raise SystemExit(f'{path}: 命中 {n} 处，规则不够精确，先人工看一下')
+              write(path, new)
+
+          # 1) App 内更新清单地址：gitee 需要 gitee 账号，去掉；只留 raw + jsDelivr 两个源
+          sub('src/core/appUpdate/index.ts',
+              r"const RELEASE_MANIFEST_URLS = \[.*?\] as const;",
+              "const RELEASE_MANIFEST_URLS = [\n"
+              f"    'https://raw.githubusercontent.com/{repo}/master/release/version.json',\n"
+              f"    'https://cdn.jsdelivr.net/gh/{repo}@master/release/version.json',\n"
+              f"    'https://gcore.jsdelivr.net/gh/{repo}@master/release/version.json',\n"
+              "] as const;")
+
+          # 2) 「关于」页里的项目地址（作者本人的 B 站 / 小红书 / 公众号保留，原作署名）
+          sub('src/utils/officialLinks.ts', r"website: '[^']*'",
+              f"website: 'https://github.com/{repo}/releases'")
+          sub('src/utils/officialLinks.ts', r"repository: '[^']*'",
+              f"repository: 'https://github.com/{repo}'")
+          sub('src/utils/officialLinks.ts', r"issues: '[^']*'",
+              f"issues: 'https://github.com/{repo}/issues'")
+          sub('src/utils/officialLinks.ts', r"license: '[^']*'",
+              f"license: 'https://github.com/{repo}/blob/master/LICENSE'")
+
+          # 3) 桌面图标下的应用名（只有 values/strings.xml 定义了 app_name）
+          sub('android/app/src/main/res/values/strings.xml',
+              r'<string name="app_name">[^<]*</string>',
+              f'<string name="app_name">{app_name}</string>')
+          # 车机提示语里也写着应用名，命中就一起换（上游若改了文案，这里 0 处也照常通过）
+          for path in ['android/app/src/main/res/values-zh-rCN/strings.xml',
+                       'android/app/src/main/res/values-zh-rTW/strings.xml']:
+              sub(path, r'(请先在手机上打开|請先在手機上開啟)\s*MusicFree',
+                  r'\1 ' + app_name, expect=None)
+
+          # 4) app.json 的显示名（name 字段是 RN 内部标识，不能动）
+          sub('app.json', r'"displayName": "[^"]*"', f'"displayName": "{app_name}"')
+
+          # 5) 更新清单：版本号取本仓库最新的 v* tag；下载地址指向本仓库的 Release
+          #    上游覆盖过来的清单里写的是原作者的下载页，不能留着，否则用户会被导去下原版
+          tags = subprocess.run(['git', 'tag', '--list', 'v*', '--sort=-v:refname'],
+                                capture_output=True, text=True).stdout.split()
+          manifest_path = 'release/version.json'
+          manifest = json.loads(read(manifest_path))
+          version = tags[0][1:] if tags else manifest.get('version', '1.0.0')
+          manifest['version'] = version
+          manifest['download'] = [
+              f'https://github.com/{repo}/releases/tag/v{version}',
+              f'https://github.com/{repo}/releases/download/v{version}/{prefix}-v{version}-arm64-v8a.apk',
+              f'https://github.com/{repo}/releases/download/v{version}/{prefix}-v{version}-universal.apk',
+          ]
+          write(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+
+          print('套回完成：', repo, '| 应用名', app_name, '| 清单版本', version)
+          PY
+
+      - name: 提交同步结果
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if git diff --cached --quiet; then
+            echo "与上游一致，无需提交"
+            exit 0
           fi
-          pkg_version=$(node -p "require('./package.json').version")
-          if [ "${TAG}" != "v${pkg_version}" ]; then
-            echo "::error::Tag '${TAG}' must be 'v' + package.json version ('v${pkg_version}')."
-            exit 1
-          fi
+          git commit --no-verify -m "chore: 同步上游 ${UPSTREAM} 并重新套用本项目信息"
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"
+
+      # 上游若调整了子模块指针，这里补齐
+      - name: 更新子模块
+        run: |
+          set -euo pipefail
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      # ── 2) 编译正式签名 APK ─────────────────────────────────────
+      # 上游把 versionCode 写死成常量，连发两版会装不上（同一 versionCode 不允许覆盖安装）。
+      # 这里按 package.json 的版本自动推一个更大的值，只改本次构建的临时副本，不提交进仓库。
+      - name: Derive versionCode from version
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('fs');
+          const parts = require('./package.json').version.split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+          const code = 500000 + parts[0] * 10000 + parts[1] * 100 + parts[2];
+          const file = 'android/app/build.gradle';
+          const text = fs.readFileSync(file, 'utf8');
+          const next = text.replace(/def appVersionCode = \d+/, `def appVersionCode = ${code}`);
+          if (next === text) {
+            console.error('::error::android/app/build.gradle 里没找到 def appVersionCode = <数字>，上游可能改了写法');
+            process.exit(1);
+          }
+          fs.writeFileSync(file, next);
+          console.log(`versionCode = ${code}`);
+          JS
 
       - name: Prepare release signing config
         env:
@@ -99,7 +188,7 @@ jobs:
           set -euo pipefail
           for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
             if [ -z "${!var}" ]; then
-              echo "::error::Missing required secret ${var} in environment 'android-release'."
+              echo "::error::缺少仓库 Secret ${var}（Settings → Secrets and variables → Actions → New repository secret）"
               exit 1
             fi
           done
@@ -107,8 +196,40 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release.keystore
           chmod 600 android/app/release.keystore
 
+          # 先自检：格式对不对、别名在不在。错了这里就停，别等到编译完才报签名失败
+          STORE_FILE='release.keystore'
+          if command -v keytool >/dev/null 2>&1; then
+            type=$(keytool -list -keystore android/app/release.keystore \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" 2>/dev/null | sed -n 's/Keystore type: *//p' | head -1)
+            echo "keystore 类型：${type:-读不出来（密码可能不对）}"
+            if ! keytool -list -alias "$ANDROID_KEY_ALIAS" -keystore android/app/release.keystore \
+                 -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null 2>&1; then
+              echo "::error::keystore 里找不到别名「${ANDROID_KEY_ALIAS}」，核对 Secret ANDROID_KEY_ALIAS（区分大小写）"
+              exit 1
+            fi
+            echo "别名 ${ANDROID_KEY_ALIAS} 校验通过"
+
+            # JKS 在 JDK 17 下默认被当成 PKCS12 读，所以就地转一份 PKCS12，签名身份不变
+            if [ "$type" = "JKS" ]; then
+              echo "JKS 格式：自动转成 PKCS12 再签名（签出来的包与用原密钥签的完全一致）"
+              if keytool -importkeystore \
+                   -srckeystore android/app/release.keystore -srcstoretype JKS \
+                   -srcalias "$ANDROID_KEY_ALIAS" -srcstorepass "$ANDROID_KEYSTORE_PASSWORD" -srckeypass "$ANDROID_KEY_PASSWORD" \
+                   -destkeystore android/app/release.p12 -deststoretype PKCS12 \
+                   -destalias "$ANDROID_KEY_ALIAS" -deststorepass "$ANDROID_KEYSTORE_PASSWORD" -destkeypass "$ANDROID_KEY_PASSWORD" \
+                   -noprompt >/tmp/keystore-convert.log 2>&1; then
+                rm -f android/app/release.keystore
+                STORE_FILE='release.p12'
+              else
+                echo "::warning::自动转换 JKS 失败，继续用原文件尝试：$(tail -3 /tmp/keystore-convert.log)"
+              fi
+            fi
+          else
+            echo "::warning::runner 上没有 keytool，跳过 keystore 自检"
+          fi
+
           {
-            printf 'RELEASE_STORE_FILE=%s\n' 'release.keystore'
+            printf 'RELEASE_STORE_FILE=%s\n' "$STORE_FILE"
             printf 'RELEASE_STORE_PASSWORD=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
             printf 'RELEASE_KEY_ALIAS=%s\n' "$ANDROID_KEY_ALIAS"
             printf 'RELEASE_KEY_PASSWORD=%s\n' "$ANDROID_KEY_PASSWORD"
@@ -119,46 +240,112 @@ jobs:
         uses: ./.github/actions/build-android
         with:
           build_type: release
-          abi: ${{ inputs.abi || 'all' }}
+          abi: all
 
-      - name: Clean up signing files
-        if: always()
-        run: |
-          rm -f android/app/release.keystore android/keystore.properties
-
-  build-debug:
-    name: Build Android (debug / ${{ inputs.abi }})
-    if: >-
-      (github.actor == github.repository_owner || github.actor == 'maotoumao[bot]') &&
-      (github.triggering_actor == github.repository_owner || github.triggering_actor == 'maotoumao[bot]') &&
-      inputs.build_type == 'debug'
-    runs-on: ubuntu-latest
-
-    steps:
-      # bot 触发时只构建已在默认分支上的提交（走过 PR 的代码）；放在拉代码、取签名密钥之前
-      - name: Verify bot build source
-        if: github.actor == 'maotoumao[bot]' || github.triggering_actor == 'maotoumao[bot]'
-        shell: bash
+      # ── 3) 发版：同一个 job 里 dist/apk 还在，不用再下 Artifact ──
+      # 手动跑的构建没有 tag，这里按 package.json 版本自动补一个 v* tag 再发版，
+      # 所以「跑完就直接出 Release」，不需要先去网页建 tag。
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          # 比较「本提交...默认分支」：ahead / identical 表示本提交已在默认分支上
-          status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${DEFAULT_BRANCH}" --jq '.status')
-          if [ "$status" != ahead ] && [ "$status" != identical ]; then
-            echo "::error::maotoumao[bot] can only build commits already on ${DEFAULT_BRANCH} (${GITHUB_SHA} is ${status} relative to it)."
-            exit 1
+          TAG="v$(node -p "require('./package.json').version")"
+          echo "本次发布 tag = ${TAG}"
+
+          cd dist/apk
+          python3 - <<'PY'
+          import glob, hashlib, os
+          prefix = os.environ['APP_PREFIX']
+          for path in glob.glob('*.apk'):
+              base = path[len('MusicFree-'):] if path.startswith('MusicFree-') else path
+              target = f'{prefix}-{base}'
+              if target != path:
+                  os.rename(path, target)
+          rows = []
+          for path in sorted(glob.glob('*.apk')):
+              with open(path, 'rb') as f:
+                  digest = hashlib.sha256(f.read()).hexdigest()
+              rows.append(f'{digest}  {path}')
+          with open('SHA256SUMS.txt', 'w') as f:
+              f.write('\n'.join(rows) + '\n')
+          PY
+          cd ../..
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆盖上传附件"
+            gh release upload "$TAG" dist/apk/*.apk dist/apk/SHA256SUMS.txt --clobber
+          else
+            case "$TAG" in
+              *-*) extra="--prerelease" ;;
+              *)   extra="" ;;
+            esac
+            # shellcheck disable=SC2086
+            gh release create "$TAG" dist/apk/*.apk dist/apk/SHA256SUMS.txt \
+              --title "$TAG" $extra --target "$DEFAULT_BRANCH" --generate-notes
           fi
 
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          # 拉取 cpp/taglib-engine/third_party/taglib 及其嵌套子模块
-          submodules: recursive
+      # 正式版（版本号不带 -）才写更新清单；预发布不打扰线上用户
+      - name: Update in-app update manifest
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v$(node -p "require('./package.json').version")"
+          case "$TAG" in
+            *-*) echo "预发布 ${TAG}，不写更新清单"; exit 0 ;;
+          esac
+          export TAG
+          python3 - <<'PY'
+          import json, os, subprocess
 
-      - name: Build and upload Android debug APKs
-        uses: ./.github/actions/build-android
-        with:
-          build_type: debug
-          abi: ${{ inputs.abi }}
+          tag = os.environ['TAG']
+          version = tag[1:]
+          repo = os.environ['GITHUB_REPOSITORY']
+          prefix = os.environ['APP_PREFIX']
+
+          body = subprocess.run(['gh', 'release', 'view', tag, '--json', 'body', '-q', '.body'],
+                                capture_output=True, text=True).stdout
+          change_log = []
+          for raw in body.splitlines():
+              line = raw.strip()
+              if not line or line.startswith('#') or 'Full Changelog' in line:
+                  continue
+              line = line.lstrip('*-• ').strip().strip('*').strip()
+              if ' by @' in line:
+                  line = line.split(' by @')[0].strip()
+              if line and not line.startswith('@'):
+                  change_log.append(line[:200])
+          change_log = change_log[:30]
+
+          data = {
+              'version': version,
+              'changeLog': change_log or [f'{version} 更新'],
+              'download': [
+                  f'https://github.com/{repo}/releases/tag/{tag}',
+                  f'https://github.com/{repo}/releases/download/{tag}/{prefix}-v{version}-arm64-v8a.apk',
+                  f'https://github.com/{repo}/releases/download/{tag}/{prefix}-v{version}-universal.apk',
+              ],
+          }
+          with open('release/version.json', 'w', encoding='utf-8') as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write('\n')
+          PY
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add release/version.json
+          if git diff --cached --quiet; then
+            echo "清单无变化，跳过提交"
+            exit 0
+          fi
+          git commit --no-verify -m "chore: 更新更新清单 ${TAG}"
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"
+          echo "release/version.json 已更新到 ${TAG#v}"
+
+      - name: Clean up signing files
+        if: always()
+        run: |
+          rm -f android/app/release.keystore android/app/release.p12 android/keystore.properties
