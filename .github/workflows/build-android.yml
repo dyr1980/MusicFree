@@ -1,69 +1,48 @@
 name: Build Android
 
 # ════════════════════════════════════════════════════════════════
-# 一个文件、一个按钮、一次点击：
-#   点 Run workflow → 同步上游最新代码 → 编译正式签名 APK
-#   → 自动创建 v* tag 并发布 GitHub Release → 回写 release/version.json
-#   不需要先建 tag，不需要选任何选项，不需要第二个流程。
+# 一个文件、一个按钮、一次点击，只做三件事：
+#   套回本项目信息（名称 / 更新源 / 关于页地址 / 更新清单）
+#   → 编译正式签名 APK
+#   → 自动创建 v* tag 并发布 GitHub Release
 #
-# 以后和原作者同步：还是点这一个按钮（每次运行都会先拉上游最新覆盖本仓库，
-# 再自动套回本项目的名称与地址，所以你连文件都不用手工复制）。
+# 这个文件【不会】去拉原作者的代码。你想更新时自己把上游文件覆盖进来，
+# 覆盖完点这一次按钮，它会把地址改回你的再编译发版。
 #
-# 应用名保持上游原名 MusicFree；想改名只改下面两行（清单里的下载地址会自动跟着变）。
+# 覆盖上游文件时请排除 .github/workflows 这个文件夹，否则本文件会被
+# 原作者的版本替换掉，按钮就没了（其余文件随便覆盖）。
+#
+# 应用名保持上游原名 MusicFree；想改名只改下面两行。
 # ════════════════════════════════════════════════════════════════
 env:
   APP_NAME: 'MusicFree'
   APP_PREFIX: 'MusicFree'
-  UPSTREAM: 'dyr1980/MusicFree'
 
 on:
   workflow_dispatch:
 
-# 推代码、发 Release、写清单都需要写权限
+# 推代码、发 Release 都需要写权限
 permissions:
   contents: write
 
 jobs:
   build-and-release:
-    name: 同步上游 → 编译 → 发版
+    name: 套回信息 → 编译 → 发版
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           # 拉取 cpp/taglib-engine/third_party/taglib 及其嵌套子模块
           submodules: recursive
 
-      # ── 1) 同步上游：全量覆盖，再套回本项目信息 ──────────────────
-      # 本文件是同步后唯一要保留的「我方文件」，先备份到 /tmp，覆盖完再放回来
-      - name: 同步上游并套回本项目信息
-        run: |
-          set -euo pipefail
-          cp .github/workflows/build-android.yml /tmp/build-android.yml
-
-          git remote add upstream "https://github.com/${UPSTREAM}.git" 2>/dev/null || true
-          git fetch --depth 1 upstream master
-          git checkout FETCH_HEAD -- .
-          # 上游删掉的文件，这里也跟着删，保持与上游一致
-          git diff --diff-filter=D --name-only HEAD FETCH_HEAD | xargs -r git rm -f --
-          # 上游自己那套发版流水线对个人仓库无用（依赖 R2、GitHub App bot、受保护环境），删掉
-          git rm -f --ignore-unmatch \
-            .github/workflows/publish-release.yml \
-            .github/workflows/sync-r2.yml \
-            .github/workflows/purge-update-manifest.yml \
-            .github/workflows/pr-gate.yml \
-            .github/workflows/close-pull-requests.yml \
-            .github/workflows/android-native-cache.yml
-          cp /tmp/build-android.yml .github/workflows/build-android.yml
-          echo "已同步到上游提交：$(git log -1 --format='%h %s' FETCH_HEAD)"
-
+      # ── 1) 把地址与名称改回本项目（编译前就做，失败当场停，不浪费半小时）──
       - name: 套回本项目名称与地址
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, re, subprocess
+          import json, os, re
 
           repo = os.environ['GITHUB_REPOSITORY']            # 例如 dyr1980/MusicFree
           app_name = os.environ['APP_NAME']
@@ -87,7 +66,7 @@ jobs:
                   raise SystemExit(f'{path}: 命中 {n} 处，规则不够精确，先人工看一下')
               write(path, new)
 
-          # 1) App 内更新清单地址：gitee 需要 gitee 账号，去掉；只留 raw + jsDelivr 两个源
+          # 1) App 内更新源：指向本仓库的清单（上游默认是原作者的三条地址）
           sub('src/core/appUpdate/index.ts',
               r"const RELEASE_MANIFEST_URLS = \[.*?\] as const;",
               "const RELEASE_MANIFEST_URLS = [\n"
@@ -119,13 +98,11 @@ jobs:
           # 4) app.json 的显示名（name 字段是 RN 内部标识，不能动）
           sub('app.json', r'"displayName": "[^"]*"', f'"displayName": "{app_name}"')
 
-          # 5) 更新清单：版本号取本仓库最新的 v* tag；下载地址指向本仓库的 Release
+          # 5) 更新清单：版本号跟本次要编译的包一致，下载地址指向本仓库的 Release
           #    上游覆盖过来的清单里写的是原作者的下载页，不能留着，否则用户会被导去下原版
-          tags = subprocess.run(['git', 'tag', '--list', 'v*', '--sort=-v:refname'],
-                                capture_output=True, text=True).stdout.split()
+          version = json.loads(read('package.json'))['version']
           manifest_path = 'release/version.json'
           manifest = json.loads(read(manifest_path))
-          version = tags[0][1:] if tags else manifest.get('version', '1.0.0')
           manifest['version'] = version
           manifest['download'] = [
               f'https://github.com/{repo}/releases/tag/v{version}',
@@ -134,28 +111,21 @@ jobs:
           ]
           write(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
 
-          print('套回完成：', repo, '| 应用名', app_name, '| 清单版本', version)
+          print('套回完成：', repo, '| 应用名', app_name, '| 版本', version)
           PY
 
-      - name: 提交同步结果
+      - name: 提交套回结果
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           if git diff --cached --quiet; then
-            echo "与上游一致，无需提交"
+            echo "已经是本项目的地址，无需提交"
             exit 0
           fi
-          git commit --no-verify -m "chore: 同步上游 ${UPSTREAM} 并重新套用本项目信息"
+          git commit --no-verify -m "chore: 套回本项目名称与地址"
           git push origin "HEAD:${{ github.event.repository.default_branch }}"
-
-      # 上游若调整了子模块指针，这里补齐
-      - name: 更新子模块
-        run: |
-          set -euo pipefail
-          git submodule sync --recursive
-          git submodule update --init --recursive
 
       # ── 2) 编译正式签名 APK ─────────────────────────────────────
       # 上游把 versionCode 写死成常量，连发两版会装不上（同一 versionCode 不允许覆盖安装）。
