@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0-beta.4",
+  "version": "1.0.0",
   "changeLog": [
     "新增桌面小部件（Android），提供 4×1 迷你播放条、2×2 封面方块、4×2 标准播放器（带进度条和收藏）与 4×3 歌词卡（显示当前句和下一句）。四种小部件都显示当前歌曲，支持播放 / 暂停。迷你播放条、标准播放器和歌词卡还可切到上一首 / 下一首，标准播放器和歌词卡的收藏状态与播放通知同步。点封面或歌名可进入正在播放页。没有当前歌曲时，点一下小部件即可打开应用。应用被系统清理后，小部…",
     "【新增】恢复「允许与其他应用同时播放」开关（设置 → 播放），默认关闭，沿用旧版设置，切换后即时生效。",
@@ -33,8 +33,8 @@
     "新增「歌词缺失时自动搜索」开关（设置 → 歌词，默认关闭）：当前音源没有歌词时，会按插件顺序从其它已启用插件查找相似歌曲的歌词；自动结果不会改动手动关联或歌词编辑内容。"
   ],
   "download": [
-    "https://github.com/dyr1980/MusicFree/releases/tag/v1.0.0-beta.4",
-    "https://github.com/dyr1980/MusicFree/releases/download/v1.0.0-beta.4/MusicFree-v1.0.0-beta.4-arm64-v8a.apk",
-    "https://github.com/dyr1980/MusicFree/releases/download/v1.0.0-beta.4/MusicFree-v1.0.0-beta.4-universal.apk"
+    "https://github.com/dyr1980/MusicFree/releases/tag/v1.0.0",
+    "https://github.com/dyr1980/MusicFree/releases/download/v1.0.0/MusicFree-v1.0.0-arm64-v8a.apk",
+    "https://github.com/dyr1980/MusicFree/releases/download/v1.0.0/MusicFree-v1.0.0-universal.apk"
   ]
 }
