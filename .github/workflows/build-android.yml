@@ -2,21 +2,23 @@ name: Build Android
 
 # ════════════════════════════════════════════════════════════════
 # 一个文件、一个按钮、一次点击，只做三件事：
-#   套回本项目信息（名称 / 更新源 / 关于页地址 / 更新清单）
+#   套回本项目信息（名称 / 更新源 / 关于页地址 / 关于页作者名 / 更新清单）
 #   → 编译正式签名 APK
 #   → 自动创建 v* tag 并发布 GitHub Release
 #
 # 这个文件【不会】去拉原作者的代码。你想更新时自己把上游文件覆盖进来，
-# 覆盖完点这一次按钮，它会把地址改回你的再编译发版。
+# 覆盖完点这一次按钮，它会把地址和作者名改回你的再编译发版。
 #
 # 覆盖上游文件时请排除 .github/workflows 这个文件夹，否则本文件会被
 # 原作者的版本替换掉，按钮就没了（其余文件随便覆盖）。
 #
-# 应用名保持上游原名 MusicFree；想改名只改下面两行。
+# 应用名保持上游原名 MusicFree；作者名在 APP_AUTHOR 一行改。
 # ════════════════════════════════════════════════════════════════
 env:
   APP_NAME: 'MusicFree'
   APP_PREFIX: 'MusicFree'
+  # 关于页「作者」区显示的名字，以及公众号相关文案（改名只动这一行）
+  APP_AUTHOR: '小橙子'
 
 on:
   workflow_dispatch:
@@ -37,7 +39,7 @@ jobs:
           # 拉取 cpp/taglib-engine/third_party/taglib 及其嵌套子模块
           submodules: recursive
 
-      # ── 1) 把地址与名称改回本项目（编译前就做，失败当场停，不浪费半小时）──
+      # ── 1) 把地址、名称、作者名、二维码入口改回本项目（编译前就做）──
       - name: 套回本项目名称与地址
         run: |
           set -euo pipefail
@@ -47,6 +49,7 @@ jobs:
           repo = os.environ['GITHUB_REPOSITORY']            # 例如 dyr1980/MusicFree
           app_name = os.environ['APP_NAME']
           prefix = os.environ['APP_PREFIX']
+          author = os.environ['APP_AUTHOR']
 
           def read(path):
               with open(path, encoding='utf-8') as f:
@@ -75,7 +78,7 @@ jobs:
               f"    'https://gcore.jsdelivr.net/gh/{repo}@master/release/version.json',\n"
               "] as const;")
 
-          # 2) 「关于」页里的项目地址（作者本人的 B 站 / 小红书 / 公众号保留，原作署名）
+          # 2) 「关于」页里的项目地址
           sub('src/utils/officialLinks.ts', r"website: '[^']*'",
               f"website: 'https://github.com/{repo}/releases'")
           sub('src/utils/officialLinks.ts', r"repository: '[^']*'",
@@ -98,8 +101,64 @@ jobs:
           # 4) app.json 的显示名（name 字段是 RN 内部标识，不能动）
           sub('app.json', r'"displayName": "[^"]*"', f'"displayName": "{app_name}"')
 
-          # 5) 更新清单：版本号跟本次要编译的包一致，下载地址指向本仓库的 Release
-          #    上游覆盖过来的清单里写的是原作者的下载页，不能留着，否则用户会被导去下原版
+          # 5) 关于页：去掉原作者的三个渠道按钮（公众号 / B 站 / 小红书），连同无用 import
+          sub('src/pages/about/index.tsx',
+              r"import \{ ChannelChip, ChannelChipRow \} from './components/ChannelChips';\n", "")
+          sub('src/pages/about/index.tsx', r"[ \t]*<ChannelChipRow>.*?</ChannelChipRow>\n", "")
+
+          # 6) 公众号二维码整体去掉：反馈区那条入口 + 「开发者的话」里的二维码
+          #    只删「反馈」区之后的那一条，避免连坐前面的作者行
+          about = 'src/pages/about/index.tsx'
+          text = read(about)
+          marker = "<Section title={t('about.section.feedback')}>"
+          head, tail = text.split(marker, 1)
+          tail, n = re.subn(
+              r"[ \t]*<ListItem\n(?:(?!<ListItem)[\s\S])*?accessibilityHint=\{t\('about\.a11y\.qrCodeHint'\)\}\n[ \t]*/>\n",
+              "", tail, count=1, flags=re.S)
+          if n != 1:
+              raise SystemExit(f'{about}: 公众号条目命中 {n} 处 —— 上游可能改了结构，先人工看一下')
+          text = head + marker + tail
+          text, n2 = re.subn(
+              r"import \{ showOfficialAccountPanel \} from '@/widgets/overlays/OfficialAccountPanel';\n", "", text)
+          if n2 != 1:
+              raise SystemExit(f'{about}: 弹层 import 命中 {n2} 处')
+          write(about, text)
+
+          words = 'src/widgets/overlays/DeveloperWordsPanel.tsx'
+          text = read(words)
+          text, n3 = re.subn(
+              r"\n[ \t]*\{/\*[^\n]*\n[ \t]*<View style=\{styles\.qrRow\}>[\s\S]*?</View>\n", "", text)
+          if n3 != 1:
+              raise SystemExit(f'{words}: 二维码块命中 {n3} 处')
+          for pat in [
+              r"import qrCodeSource from '@/assets/images/official-account-qr\.png';\n",
+              r"import \{ Image \} from '@/components/ui/Image';\n",
+          ]:
+              text, k = re.subn(pat, "", text)
+              if k != 1:
+                  raise SystemExit(f'{words}: {pat} 命中 {k} 处')
+          text = re.sub(r"\n{3,}", "\n\n", text)
+          write(words, text)
+
+          # 7) 关于页「作者」名字与公众号文案（三种语言包 + 开发者的话）
+          for loc in ['zh-CN', 'zh-TW', 'en-US']:
+              path = f'src/i18n/locales/{loc}.json'
+              text = read(path)
+              new, n = re.subn('一只猫头猫', author, text)
+              if n == 0:
+                  print('::warning::' + path + ' 里没有「一只猫头猫」，跳过公众号文案替换')
+              new, n2 = re.subn(r'("author": \{\s*"name": ")[^"]*',
+                                lambda m: m.group(1) + author, new, count=1, flags=re.S)
+              if n2 != 1:
+                  raise SystemExit(f'{path}: 作者名命中 {n2} 处 —— 上游可能改了结构，先人工看一下')
+              write(path, new)
+          for path in ['src/widgets/overlays/DeveloperWordsPanel.tsx']:
+              text = read(path)
+              new, n = re.subn('一只猫头猫', author, text)
+              if n:
+                  write(path, new)
+
+          # 8) 更新清单：版本号跟本次要编译的包一致，下载地址指向本仓库的 Release
           version = json.loads(read('package.json'))['version']
           manifest_path = 'release/version.json'
           manifest = json.loads(read(manifest_path))
@@ -111,7 +170,7 @@ jobs:
           ]
           write(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
 
-          print('套回完成：', repo, '| 应用名', app_name, '| 版本', version)
+          print('套回完成：', repo, '| 应用名', app_name, '| 作者', author, '| 版本', version)
           PY
 
       - name: 提交套回结果
