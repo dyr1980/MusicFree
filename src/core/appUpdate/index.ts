@@ -6,7 +6,7 @@
  * 放行非 https 等于把跳转能力让给了清单的写入方，更新说明则限制条数与单条长度。
  *
  * 多源只为绕过网络可达性差异，且**必须把每个源都问一遍**：镜像同步有先后，
- * 先答的那个可能还是旧的（Gitee 同步、jsDelivr 缓存都不与仓库原子一致），
+ * 先答的那个可能还是旧的（raw 直连与 jsDelivr 缓存都不与仓库原子一致），
  * 只信第一个会把「已发新版」误报成「已是最新」。故取所有合法清单里版本最高的那份。
  */
 import axios from 'axios';
@@ -52,9 +52,9 @@ const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
  * 同一份文件的多个投递渠道，多源只为绕开网络封锁，不是多个发布源
  */
 const RELEASE_MANIFEST_URLS = [
-    'https://gitee.com/maotoumao/MusicFree/raw/master/release/version.json',
-    'https://raw.githubusercontent.com/maotoumao/MusicFree/master/release/version.json',
-    'https://cdn.jsdelivr.net/gh/maotoumao/MusicFree@master/release/version.json',
+    'https://raw.githubusercontent.com/dyr1980/MusicFree/master/release/version.json',
+    'https://cdn.jsdelivr.net/gh/dyr1980/MusicFree@master/release/version.json',
+    'https://gcore.jsdelivr.net/gh/dyr1980/MusicFree@master/release/version.json',
 ] as const;
 
 /** 单源超时（ms）：连不上就尽快放弃，别让用户对着转圈等三次 TCP 超时 */
