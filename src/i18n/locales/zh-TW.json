@@ -1193,17 +1193,17 @@
         "duplicateUrl": "該訂閱地址已存在"
     },
     "officialAccountPanel": {
-        "title": "一只猫头猫",
+        "title": "小橙子",
         "scanHint": "在微信裡掃一掃關注",
         "a11y": {
-            "qr": "一只猫头猫 公眾號 QR Code"
+            "qr": "小橙子 公眾號 QR Code"
         }
     },
     "developerWordsPanel": {
         "title": "開發者的話",
-        "scanHint": "掃碼關注「一只猫头猫」",
+        "scanHint": "掃碼關注「小橙子」",
         "a11y": {
-            "qr": "一只猫头猫 公眾號 QR Code",
+            "qr": "小橙子 公眾號 QR Code",
             "linkHint": "將在其他應用中開啟"
         }
     },
@@ -1237,12 +1237,12 @@
             "terms": "開源與條款"
         },
         "author": {
-            "name": "貓頭貓",
+            "name": "小橙子",
             "developerWords": "開發者的話"
         },
         "channel": {
             "officialAccount": "公眾號",
-            "officialAccountName": "一只猫头猫",
+            "officialAccountName": "小橙子",
             "bilibili": "B 站",
             "xiaohongshu": "小紅書"
         },

@@ -1248,17 +1248,17 @@
         "duplicateUrl": "This subscription URL already exists"
     },
     "officialAccountPanel": {
-        "title": "一只猫头猫",
+        "title": "小橙子",
         "scanHint": "Scan in WeChat to follow",
         "a11y": {
-            "qr": "一只猫头猫 WeChat official account QR code"
+            "qr": "小橙子 WeChat official account QR code"
         }
     },
     "developerWordsPanel": {
         "title": "A word from the developer",
-        "scanHint": "Scan to follow “一只猫头猫”",
+        "scanHint": "Scan to follow “小橙子”",
         "a11y": {
-            "qr": "一只猫头猫 WeChat official account QR code",
+            "qr": "小橙子 WeChat official account QR code",
             "linkHint": "Opens in another app"
         }
     },
@@ -1292,12 +1292,12 @@
             "terms": "Open source & terms"
         },
         "author": {
-            "name": "maotoumao",
+            "name": "小橙子",
             "developerWords": "A word from the developer"
         },
         "channel": {
             "officialAccount": "WeChat Official Account",
-            "officialAccountName": "一只猫头猫",
+            "officialAccountName": "小橙子",
             "bilibili": "Bilibili",
             "xiaohongshu": "Xiaohongshu"
         },
