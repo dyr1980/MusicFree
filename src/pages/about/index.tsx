@@ -19,12 +19,10 @@ import { useContentColumn } from '@/hooks/useContentColumn';
 import { useT } from '@/i18n';
 import { officialLinks } from '@/utils/officialLinks';
 import { showDeveloperWordsPanel } from '@/widgets/overlays/DeveloperWordsPanel';
-import { showOfficialAccountPanel } from '@/widgets/overlays/OfficialAccountPanel';
 import { showRedistributionTermsPanel } from '@/widgets/overlays/RedistributionTermsPanel';
 import { showThirdPartyLicensesPanel } from '@/widgets/overlays/ThirdPartyLicensesPanel';
 
 import { AppIdentity } from './components/AppIdentity';
-import { ChannelChip, ChannelChipRow } from './components/ChannelChips';
 
 /** 作者头像边长（dp）：沿用列表内头像刻度，与身份行其余部分同高 */
 const AVATAR_SIZE = 40;
@@ -95,34 +93,6 @@ export default function AboutScreen() {
                             // 头像 40 + 上下 8 = 56，与其余行等高；默认的 12 会撑到 64
                             dense
                         />
-                        <ChannelChipRow>
-                            <ChannelChip
-                                icon="brand-wechat"
-                                label={t('about.channel.officialAccount')}
-                                onPress={() => {
-                                    showOfficialAccountPanel().catch(() => {});
-                                }}
-                                accessibilityHint={t('about.a11y.qrCodeHint')}
-                            />
-                            <ChannelChip
-                                icon="brand-bilibili"
-                                label={t('about.channel.bilibili')}
-                                onPress={() => openLink(officialLinks.bilibili)}
-                                accessibilityHint={t(
-                                    'about.a11y.externalLinkHint',
-                                )}
-                            />
-                            <ChannelChip
-                                icon="brand-xiaohongshu"
-                                label={t('about.channel.xiaohongshu')}
-                                onPress={() =>
-                                    openLink(officialLinks.xiaohongshu)
-                                }
-                                accessibilityHint={t(
-                                    'about.a11y.externalLinkHint',
-                                )}
-                            />
-                        </ChannelChipRow>
                         <ListItem
                             title={
                                 <Text>{t('about.author.developerWords')}</Text>
@@ -170,30 +140,6 @@ export default function AboutScreen() {
                             trailingInline
                             onPress={() => openLink(officialLinks.issues)}
                             accessibilityHint={t('about.a11y.externalLinkHint')}
-                        />
-                        <ListItem
-                            title={
-                                <Text>
-                                    {t('about.channel.officialAccount')}
-                                </Text>
-                            }
-                            subtitle={
-                                <Text size="sm" color="textSecondary">
-                                    {t('about.channel.officialAccountName')}
-                                </Text>
-                            }
-                            trailing={
-                                <Icon
-                                    name="qr-code"
-                                    size="md"
-                                    color="textDisabled"
-                                />
-                            }
-                            trailingInline
-                            onPress={() => {
-                                showOfficialAccountPanel().catch(() => {});
-                            }}
-                            accessibilityHint={t('about.a11y.qrCodeHint')}
                         />
                     </Section>
 

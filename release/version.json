@@ -51,7 +51,8 @@
     "[Fixed] Playback stopped or skipped on unplayable links with “Try another source when playback fails” on"
   ],
   "download": [
-    "https://musicfree.catcat.work/download",
-    "https://github.com/maotoumao/MusicFree/releases/tag/v1.0.2"
+    "https://github.com/dyr1980/MusicFree/releases/tag/v1.0.2",
+    "https://github.com/dyr1980/MusicFree/releases/download/v1.0.2/MusicFree-v1.0.2-arm64-v8a.apk",
+    "https://github.com/dyr1980/MusicFree/releases/download/v1.0.2/MusicFree-v1.0.2-universal.apk"
   ]
 }
