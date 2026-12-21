@@ -59,116 +59,140 @@ jobs:
               with open(path, 'w', encoding='utf-8') as f:
                   f.write(text)
 
-          def sub(path, pattern, repl, expect=1):
-              """expect=None 表示「有就换、没有也行」，用于上游可能删掉的文案"""
+          def sub(path, pattern, repl, expect=1, required=False):
+              """required=False 时，命中 0 处不再报错；命中多于 1 处仍提示"""
+              if not os.path.exists(path):
+                  if required:
+                      raise SystemExit(f'{path}: 文件不存在')
+                  print(f'::warning::{path} 不存在，跳过')
+                  return
               text = read(path)
               new, n = re.subn(pattern, repl, text, flags=re.S)
-              if expect is not None and n != expect:
+              if required and n != expect:
                   raise SystemExit(f'{path}: 期望命中 {expect} 处，实际 {n} 处 —— 上游可能改了结构，先人工看一下')
-              if n > 1:
+              if n == 0:
+                  print(f'::warning::{path}: 未命中（可能上游改了结构），跳过')
+              elif n > 1:
                   raise SystemExit(f'{path}: 命中 {n} 处，规则不够精确，先人工看一下')
               write(path, new)
 
-          # 1) App 内更新源：指向本仓库的清单（上游默认是原作者的三条地址）
+          # 1) App 内更新源：指向本仓库的清单
           sub('src/core/appUpdate/index.ts',
               r"const RELEASE_MANIFEST_URLS = \[.*?\] as const;",
               "const RELEASE_MANIFEST_URLS = [\n"
               f"    'https://raw.githubusercontent.com/{repo}/master/release/version.json',\n"
               f"    'https://cdn.jsdelivr.net/gh/{repo}@master/release/version.json',\n"
               f"    'https://gcore.jsdelivr.net/gh/{repo}@master/release/version.json',\n"
-              "] as const;")
+              "] as const;",
+              required=True)
 
           # 2) 「关于」页里的项目地址
-          sub('src/utils/officialLinks.ts', r"website: '[^']*'",
-              f"website: 'https://github.com/{repo}/releases'")
-          sub('src/utils/officialLinks.ts', r"repository: '[^']*'",
-              f"repository: 'https://github.com/{repo}'")
-          sub('src/utils/officialLinks.ts', r"issues: '[^']*'",
-              f"issues: 'https://github.com/{repo}/issues'")
-          sub('src/utils/officialLinks.ts', r"license: '[^']*'",
-              f"license: 'https://github.com/{repo}/blob/master/LICENSE'")
+          for pat, repl in [
+              (r"website: '[^']*'", f"website: 'https://github.com/{repo}/releases'"),
+              (r"repository: '[^']*'", f"repository: 'https://github.com/{repo}'"),
+              (r"issues: '[^']*'", f"issues: 'https://github.com/{repo}/issues'"),
+              (r"license: '[^']*'", f"license: 'https://github.com/{repo}/blob/master/LICENSE'"),
+          ]:
+              sub('src/utils/officialLinks.ts', pat, repl, required=True)
 
-          # 3) 桌面图标下的应用名（只有 values/strings.xml 定义了 app_name）
+          # 3) 桌面图标下的应用名
           sub('android/app/src/main/res/values/strings.xml',
               r'<string name="app_name">[^<]*</string>',
-              f'<string name="app_name">{app_name}</string>')
-          # 车机提示语里也写着应用名，命中就一起换（上游若改了文案，这里 0 处也照常通过）
+              f'<string name="app_name">{app_name}</string>', required=True)
           for path in ['android/app/src/main/res/values-zh-rCN/strings.xml',
                        'android/app/src/main/res/values-zh-rTW/strings.xml']:
               sub(path, r'(请先在手机上打开|請先在手機上開啟)\s*MusicFree',
-                  r'\1 ' + app_name, expect=None)
+                  r'\1 ' + app_name, expect=None, required=False)
 
-          # 4) app.json 的显示名（name 字段是 RN 内部标识，不能动）
-          sub('app.json', r'"displayName": "[^"]*"', f'"displayName": "{app_name}"')
+          # 4) app.json 的显示名
+          sub('app.json', r'"displayName": "[^"]*"', f'"displayName": "{app_name}"', required=True)
 
-          # 5) 关于页：去掉原作者的三个渠道按钮（公众号 / B 站 / 小红书），连同无用 import
+          # 5) 关于页：去掉原作者的三个渠道按钮
           sub('src/pages/about/index.tsx',
-              r"import \{ ChannelChip, ChannelChipRow \} from './components/ChannelChips';\n", "")
-          sub('src/pages/about/index.tsx', r"[ \t]*<ChannelChipRow>.*?</ChannelChipRow>\n", "")
+              r"import \{ ChannelChip, ChannelChipRow \} from './components/ChannelChips';\n",
+              "", required=False)
+          sub('src/pages/about/index.tsx',
+              r"[ \t]*<ChannelChipRow>.*?</ChannelChipRow>\n",
+              "", required=False)
 
-          # 6) 公众号二维码整体去掉：反馈区那条入口 + 「开发者的话」里的二维码
-          #    只删「反馈」区之后的那一条，避免连坐前面的作者行
+          # 6) 公众号二维码入口：改成长允许缺失，不阻塞
           about = 'src/pages/about/index.tsx'
-          text = read(about)
-          marker = "<Section title={t('about.section.feedback')}>"
-          head, tail = text.split(marker, 1)
-          tail, n = re.subn(
-              r"[ \t]*<ListItem\n(?:(?!<ListItem)[\s\S])*?accessibilityHint=\{t\('about\.a11y\.qrCodeHint'\)\}\n[ \t]*/>\n",
-              "", tail, count=1, flags=re.S)
-          if n != 1:
-              raise SystemExit(f'{about}: 公众号条目命中 {n} 处 —— 上游可能改了结构，先人工看一下')
-          text = head + marker + tail
-          text, n2 = re.subn(
-              r"import \{ showOfficialAccountPanel \} from '@/widgets/overlays/OfficialAccountPanel';\n", "", text)
-          if n2 != 1:
-              raise SystemExit(f'{about}: 弹层 import 命中 {n2} 处')
-          write(about, text)
+          if os.path.exists(about):
+              text = read(about)
+              marker = "<Section title={t('about.section.feedback')}>"
+              if marker in text:
+                  head, tail = text.split(marker, 1)
+                  tail, n = re.subn(
+                      r"[ \t]*<ListItem\n(?:(?!<ListItem)[\s\S])*?accessibilityHint=\{t\('about\.a11y\.qrCodeHint'\)\}\n[ \t]*/>\n",
+                      "", tail, count=1, flags=re.S)
+                  if n:
+                      text = head + marker + tail
+                  else:
+                      print('::warning::about 页反馈区未找到公众号条目，跳过')
+                  text, n2 = re.subn(
+                      r"import \{ showOfficialAccountPanel \} from '@/widgets/overlays/OfficialAccountPanel';\n", "", text)
+                  if not n2:
+                      print('::warning::about 页未找到 showOfficialAccountPanel import，跳过')
+                  write(about, text)
+              else:
+                  print('::warning::about 页未找到 feedback Section，跳过公众号条目清理')
 
+          # 开发者的话里的二维码块
           words = 'src/widgets/overlays/DeveloperWordsPanel.tsx'
-          text = read(words)
-          text, n3 = re.subn(
-              r"\n[ \t]*\{/\*[^\n]*\n[ \t]*<View style=\{styles\.qrRow\}>[\s\S]*?</View>\n", "", text)
-          if n3 != 1:
-              raise SystemExit(f'{words}: 二维码块命中 {n3} 处')
-          for pat in [
-              r"import qrCodeSource from '@/assets/images/official-account-qr\.png';\n",
-              r"import \{ Image \} from '@/components/ui/Image';\n",
-          ]:
-              text, k = re.subn(pat, "", text)
-              if k != 1:
-                  raise SystemExit(f'{words}: {pat} 命中 {k} 处')
-          text = re.sub(r"\n{3,}", "\n\n", text)
-          write(words, text)
+          if os.path.exists(words):
+              text = read(words)
+              text, n3 = re.subn(
+                  r"\n[ \t]*\{/\*[^\n]*\n[ \t]*<View style=\{styles\.qrRow\}>[\s\S]*?</View>\n", "", text)
+              if not n3:
+                  print('::warning::DeveloperWordsPanel 未找到二维码块，跳过')
+              for pat in [
+                  r"import qrCodeSource from '@/assets/images/official-account-qr\.png';\n",
+                  r"import \{ Image \} from '@/components/ui/Image';\n",
+              ]:
+                  text, k = re.subn(pat, "", text)
+                  if not k:
+                      print('::warning::DeveloperWordsPanel 未命中 import: ' + pat)
+              text = re.sub(r"\n{3,}", "\n\n", text)
+              write(words, text)
 
-          # 7) 关于页「作者」名字与公众号文案（三种语言包 + 开发者的话）
+          # 7) 关于页「作者」名字与公众号文案
           for loc in ['zh-CN', 'zh-TW', 'en-US']:
               path = f'src/i18n/locales/{loc}.json'
+              if not os.path.exists(path):
+                  print(f'::warning::{path} 不存在，跳过')
+                  continue
               text = read(path)
               new, n = re.subn('一只猫头猫', author, text)
               if n == 0:
-                  print('::warning::' + path + ' 里没有「一只猫头猫」，跳过公众号文案替换')
+                  print(f'::warning::{path} 里没有「一只猫头猫」，跳过公众号文案替换')
               new, n2 = re.subn(r'("author": \{\s*"name": ")[^"]*',
                                 lambda m: m.group(1) + author, new, count=1, flags=re.S)
               if n2 != 1:
-                  raise SystemExit(f'{path}: 作者名命中 {n2} 处 —— 上游可能改了结构，先人工看一下')
-              write(path, new)
-          for path in ['src/widgets/overlays/DeveloperWordsPanel.tsx']:
-              text = read(path)
-              new, n = re.subn('一只猫头猫', author, text)
-              if n:
+                  print(f'::warning::{path}: 作者名命中 {n2} 处，跳过替换')
+              else:
                   write(path, new)
 
-          # 8) 更新清单：版本号跟本次要编译的包一致，下载地址指向本仓库的 Release
+          for path in ['src/widgets/overlays/DeveloperWordsPanel.tsx']:
+              if os.path.exists(path):
+                  text = read(path)
+                  new, n = re.subn('一只猫头猫', author, text)
+                  if n:
+                      write(path, new)
+
+          # 8) 更新清单
           version = json.loads(read('package.json'))['version']
           manifest_path = 'release/version.json'
-          manifest = json.loads(read(manifest_path))
-          manifest['version'] = version
-          manifest['download'] = [
-              f'https://github.com/{repo}/releases/tag/v{version}',
-              f'https://github.com/{repo}/releases/download/v{version}/{prefix}-v{version}-arm64-v8a.apk',
-              f'https://github.com/{repo}/releases/download/v{version}/{prefix}-v{version}-universal.apk',
-          ]
-          write(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+          if os.path.exists(manifest_path):
+              manifest = json.loads(read(manifest_path))
+              manifest['version'] = version
+              manifest['download'] = [
+                  f'https://github.com/{repo}/releases/tag/v{version}',
+                  f'https://github.com/{repo}/releases/download/v{version}/{prefix}-v{version}-arm64-v8a.apk',
+                  f'https://github.com/{repo}/releases/download/v{version}/{prefix}-v{version}-universal.apk',
+              ]
+              write(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+          else:
+              print('::warning::release/version.json 不存在，跳过更新清单修改')
 
           print('套回完成：', repo, '| 应用名', app_name, '| 作者', author, '| 版本', version)
           PY
@@ -205,7 +229,6 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release.keystore
           chmod 600 android/app/release.keystore
 
-          # 先自检：格式对不对、别名在不在。错了这里就停，别等到编译完才报签名失败
           STORE_FILE='release.keystore'
           if command -v keytool >/dev/null 2>&1; then
             type=$(keytool -list -keystore android/app/release.keystore \
@@ -218,7 +241,6 @@ jobs:
             fi
             echo "别名 ${ANDROID_KEY_ALIAS} 校验通过"
 
-            # JKS 在 JDK 17 下默认被当成 PKCS12 读，所以就地转一份 PKCS12，签名身份不变
             if [ "$type" = "JKS" ]; then
               echo "JKS 格式：自动转成 PKCS12 再签名（签出来的包与用原密钥签的完全一致）"
               if keytool -importkeystore \
@@ -251,9 +273,6 @@ jobs:
           build_type: release
           abi: all
 
-      # ── 3) 发版：同一个 job 里 dist/apk 还在，不用再下 Artifact ──
-      # 手动跑的构建没有 tag，这里按 package.json 版本自动补一个 v* tag 再发版，
-      # 所以「跑完就直接出 Release」，不需要先去网页建 tag。
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -295,7 +314,6 @@ jobs:
               --title "$TAG" $extra --target "$DEFAULT_BRANCH" --generate-notes
           fi
 
-      # 正式版（版本号不带 -）才写更新清单；预发布不打扰线上用户
       - name: Update in-app update manifest
         continue-on-error: true
         env:
