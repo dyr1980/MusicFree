@@ -187,26 +187,6 @@ jobs:
           git push origin "HEAD:${{ github.event.repository.default_branch }}"
 
       # ── 2) 编译正式签名 APK ─────────────────────────────────────
-      # 上游把 versionCode 写死成常量，连发两版会装不上（同一 versionCode 不允许覆盖安装）。
-      # 这里按 package.json 的版本自动推一个更大的值，只改本次构建的临时副本，不提交进仓库。
-      - name: Derive versionCode from version
-        run: |
-          set -euo pipefail
-          node - <<'JS'
-          const fs = require('fs');
-          const parts = require('./package.json').version.split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
-          const code = 500000 + parts[0] * 10000 + parts[1] * 100 + parts[2];
-          const file = 'android/app/build.gradle';
-          const text = fs.readFileSync(file, 'utf8');
-          const next = text.replace(/def appVersionCode = \d+/, `def appVersionCode = ${code}`);
-          if (next === text) {
-            console.error('::error::android/app/build.gradle 里没找到 def appVersionCode = <数字>，上游可能改了写法');
-            process.exit(1);
-          }
-          fs.writeFileSync(file, next);
-          console.log(`versionCode = ${code}`);
-          JS
-
       - name: Prepare release signing config
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
