@@ -1,7 +1,7 @@
 /**
  * 短窗口（手机横屏 / 分屏）的工具入口：顶栏右侧的「收藏 + 更多」两键
  *
- * 竖屏那两条工具行（封面 6 项 + 歌词 6 项）在矮窗口里要占 120dp，而那正是封面与歌词
+ * 竖屏那两条工具行（封面 6 项 + 歌词 5 项）在矮窗口里要占 120dp，而那正是封面与歌词
  * 唯一能长大的空间。故短窗口只留最高频的收藏，其余全进一张 action sheet——
  * 面板本体全是既有的（音质 / 倍速 / 均衡器 / 歌词偏移 / 字号 / 搜索 / 桌面歌词 / 单曲更多），
  * 判据也与竖屏共用（歌曲侧 useNowPlayingSongTools、歌词侧 useLyricMoreItems）：
@@ -12,6 +12,7 @@ import { memo, useCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { IconButton } from '@/components/ui/IconButton';
+import { cast, useCastState } from '@/core/cast';
 import { config, useConfig } from '@/core/config';
 import { useLyric } from '@/core/lyric';
 import { player } from '@/core/player';
@@ -19,8 +20,10 @@ import { space } from '@/design';
 import { useT } from '@/i18n';
 import { os } from '@/infra/device';
 import { stash } from '@/infra/stash';
+import { useAudioEffectSummary } from '@/widgets/hooks/useAudioEffectSummary';
+import { useOpenAudioEffect } from '@/widgets/hooks/useOpenAudioEffect';
 import { showActionSheetPanel } from '@/widgets/overlays/ActionSheetPanel';
-import { showEqualizerPanel } from '@/widgets/overlays/EqualizerPanel';
+import { showCastDevicePanel } from '@/widgets/overlays/CastDevicePanel';
 import { showLyricFontSizePanel } from '@/widgets/overlays/LyricFontSizePanel';
 import { showLyricOffsetPanel } from '@/widgets/overlays/LyricOffsetPanel';
 import { showLyricSearchPanel } from '@/widgets/overlays/LyricSearchPanel';
@@ -65,16 +68,24 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
         requestDownload,
         supportsComment,
     } = useNowPlayingSongTools();
-    const { hasTranslation, timed } = useLyric();
+    const { hasTranslation, hasRomanization, timed } = useLyric();
     const showTranslation = useConfig('lyric.showTranslation') ?? false;
+    const showRomanization = useConfig('lyric.showRomanization') ?? false;
     const { enabled: floatingLyricEnabled, toggle: toggleFloatingLyric } =
         useFloatingLyricToggle();
     // 歌词工具行的溢出动作（复制 / 编辑 / 恢复默认 / 桌面歌词设置）与竖屏同一份
     const lyricMoreItems = useLyricMoreItems();
+    // 音效项：引擎可用时弹快捷面板，行尾带当前摘要（已关闭 / 「均衡 · 音效」）
+    const openAudioEffect = useOpenAudioEffect();
+    const audioEffectSummary = useAudioEffectSummary();
+    // 投放：竖屏在顶栏单占一键，短窗口顶栏让给「收藏 + 更多」，故进这张表；行尾写正在投放的设备
+    const { phase: castPhase, target: castTarget } = useCastState();
+    const castingTo = castPhase !== 'idle' ? castTarget?.name : undefined;
 
     /**
      * 一张表列完：先歌曲侧（音质 / 倍速或均衡器 / 下载 / 评论），再歌词侧，末尾「更多」转既有单曲面板
      * 不可用的项置灰而非隐藏——与竖屏工具行同一口径，让能力差异可见
+     * （翻译、音译是例外：竖屏那两个开关在歌词画布右下角，没有对应内容就不出现，这里跟着不列）
      */
     const openMenu = useCallback(() => {
         const items: ActionSheetItem[] = [
@@ -90,8 +101,9 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
             eqAvailable
                 ? {
                       icon: 'sliders-vertical',
-                      label: t('equalizerPanel.title'),
-                      onPress: () => showEqualizerPanel(),
+                      label: t('media.audioEffect.title'),
+                      value: audioEffectSummary,
+                      onPress: openAudioEffect,
                   }
                 : {
                       icon: 'gauge',
@@ -157,13 +169,15 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
                     }
                 },
             },
-            {
+        ];
+        // 翻译、音译与竖屏歌词画布右下角那两个开关同口径：当前歌曲有对应内容才出现，没有就不列（不置灰）
+        if (hasTranslation) {
+            items.push({
                 icon: 'languages',
                 label: t('musicDetail.lyricTools.translate'),
-                // toggle：开关行要让读屏在关态也报「未选中」，与竖屏 ToolButton 同口径
+                // toggle：开关行要让读屏在关态也报「未选中」，与竖屏的开关同口径
                 toggle: true,
                 selected: showTranslation,
-                disabled: !hasTranslation,
                 // 按下那刻现读：面板开着时别处改了这项，翻转不该写回过期值
                 // （桌面歌词那行经 hook 也是按下时重读，两行同口径）
                 onPress: () =>
@@ -171,8 +185,22 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
                         'lyric.showTranslation',
                         !(config.get('lyric.showTranslation') ?? false),
                     ),
-            },
-        ];
+            });
+        }
+        if (hasRomanization) {
+            items.push({
+                icon: 'romanization',
+                label: t('musicDetail.lyricTools.romanization'),
+                toggle: true,
+                selected: showRomanization,
+                // 与翻译那行同口径：按下那刻现读
+                onPress: () =>
+                    config.set(
+                        'lyric.showRomanization',
+                        !(config.get('lyric.showRomanization') ?? false),
+                    ),
+            });
+        }
         if (os === 'android') {
             items.push({
                 icon: 'captions',
@@ -184,6 +212,15 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
         }
         // 竖屏这几项藏在歌词工具行的「更多」里；短窗口整条工具行让位，只能在此摊平
         items.push(...lyricMoreItems);
+        if (cast.available) {
+            items.push({
+                separatorBefore: true,
+                icon: 'cast',
+                label: t('cast.entry'),
+                value: castingTo,
+                onPress: () => showCastDevicePanel(),
+            });
+        }
         items.push({
             separatorBefore: true,
             icon: 'ellipsis-vertical',
@@ -195,7 +232,7 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
                     showMusicItemOptionsPanel({
                         item: live,
                         source: { kind: 'generic' },
-                        showPlaybackRate: eqAvailable,
+                        nowPlaying: true,
                     });
                 }
             },
@@ -216,9 +253,14 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
         timed,
         hasTranslation,
         showTranslation,
+        hasRomanization,
+        showRomanization,
         floatingLyricEnabled,
         toggleFloatingLyric,
         lyricMoreItems,
+        openAudioEffect,
+        audioEffectSummary,
+        castingTo,
     ]);
 
     return (

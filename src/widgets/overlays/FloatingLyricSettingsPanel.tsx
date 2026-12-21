@@ -370,6 +370,7 @@ function FloatingLyricSettingsPanelView() {
                         trailingInline
                         dense
                         onPress={() => toggleEnabled(!enabled)}
+                        accessibilityChecked={enabled}
                         accessibilityLabel={t(
                             'floatingLyricSettingsPanel.enabled',
                         )}
@@ -412,6 +413,7 @@ function FloatingLyricSettingsPanelView() {
                                           !locked,
                                       )
                         }
+                        accessibilityChecked={statusBar || locked}
                         accessibilityLabel={t(
                             'floatingLyricSettingsPanel.locked',
                         )}
@@ -424,7 +426,7 @@ function FloatingLyricSettingsPanelView() {
                 heading="label"
                 title={t('floatingLyricSettingsPanel.group.appearance')}
             >
-                {/* 字号独占一行：5 档等分才够 44dp 命中区，窄屏也不会挤成不规则换行 */}
+                {/* 字号独占一行：桌面卡 7 档等分，360dp 宽的手机上每格约 43dp，不会挤成不规则换行 */}
                 <View style={styles.stackRow}>
                     <Text style={styles.label}>
                         {t('floatingLyricSettingsPanel.fontSize')}

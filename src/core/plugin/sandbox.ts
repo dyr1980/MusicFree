@@ -68,6 +68,27 @@ function createPluginAdapter(
     };
 }
 
+/**
+ * 插件 axios 实例的 create：走 axios 原生语义——以本实例当前的 defaults 为底合并
+ * （插件常先改 defaults 再 create，删掉的默认头也保持删除）；拦截器照 axios 语义不继承
+ * 要在 configure 刚给实例装上插件 adapter 时调用：那时的 adapter 就是插件 adapter
+ */
+function inheritingCreate(
+    instance: AxiosInstance,
+    baseAdapter: CreateAxiosDefaults['adapter'],
+): AxiosInstance['create'] {
+    const pluginAdapter = instance.defaults.adapter;
+    const nativeCreate = instance.create.bind(instance);
+    return (config?: CreateAxiosDefaults) => {
+        // 底层 adapter：create 显式传的 > 插件后来自己换到本实例上的 > 本实例的底层 adapter
+        const ownAdapter = instance.defaults.adapter;
+        const childBase =
+            config?.adapter ??
+            (ownAdapter !== pluginAdapter ? ownAdapter : baseAdapter);
+        return configurePluginAxiosInstance(nativeCreate(config), childBase);
+    };
+}
+
 function configurePluginAxiosInstance<T extends AxiosInstance>(
     instance: T,
     baseAdapter?: CreateAxiosDefaults['adapter'],
@@ -84,11 +105,8 @@ function configurePluginAxiosInstance<T extends AxiosInstance>(
         }
         return response;
     });
-    instance.create = (config?: CreateAxiosDefaults) =>
-        configurePluginAxiosInstance(
-            axios.create({ timeout: 2000, ...config }),
-            config?.adapter,
-        );
+    // 子实例以本实例当前的 defaults 为底
+    instance.create = inheritingCreate(instance, baseAdapter);
     return instance;
 }
 
@@ -133,7 +151,21 @@ export interface SandboxEnv {
     appVersion: string;
     os: 'android' | 'ios';
     lang: string;
+    readonly capabilities: HostCapabilities;
 }
+
+/**
+ * 宿主能力声明（插件协议 `env.capabilities`）：告诉插件「返回这些新字段宿主会读」
+ * 静态只读，与用户设置无关；整个对象或某一项缺失，插件都按不支持处理
+ */
+interface HostCapabilities {
+    /** getLyric 返回的结构化歌词（`lines`）会被读取 */
+    readonly structuredLyric: boolean;
+}
+
+const HOST_CAPABILITIES: HostCapabilities = Object.freeze({
+    structuredLyric: true,
+});
 
 /**
  * 装配沙箱环境：install 编译取元数据 与 PluginImpl.load 共用（env 形状单一源）
@@ -142,7 +174,7 @@ export interface SandboxEnv {
 export function createSandboxEnv(
     getUserVariables: () => Record<string, string>,
 ): SandboxEnv {
-    return {
+    const env = {
         getUserVariables,
         get userVariables() {
             return getUserVariables();
@@ -152,6 +184,14 @@ export function createSandboxEnv(
         // 插件协议：0.x 起恒为 'zh-CN' 的普通可写属性，插件可能依赖这个值或对它赋值，勿改成 getter 或界面语言
         lang: 'zh-CN',
     };
+    // 插件改不动：值是冻结对象，属性不可重定义。setter 留成空操作而不是不设——
+    // 插件代码跑在严格模式下，防御式写法 `env.capabilities = env.capabilities || {}` 遇到没有 setter 的属性会抛错、整个插件加载失败
+    return Object.defineProperty(env, 'capabilities', {
+        get: () => HOST_CAPABILITIES,
+        set: () => undefined,
+        enumerable: true,
+        configurable: false,
+    }) as SandboxEnv;
 }
 
 export interface CompileResult {

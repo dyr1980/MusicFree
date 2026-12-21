@@ -6,7 +6,7 @@
  * 放行非 https 等于把跳转能力让给了清单的写入方，更新说明则限制条数与单条长度。
  *
  * 多源只为绕过网络可达性差异，且**必须把每个源都问一遍**：镜像同步有先后，
- * 先答的那个可能还是旧的（raw 直连与 jsDelivr 缓存都不与仓库原子一致），
+ * 先答的那个可能还是旧的（Gitee 同步、jsDelivr 缓存都不与仓库原子一致），
  * 只信第一个会把「已发新版」误报成「已是最新」。故取所有合法清单里版本最高的那份。
  */
 import axios from 'axios';
@@ -16,11 +16,38 @@ import { appVersion } from '@/infra/device';
 import { getObject, getOrCreateMMKV, setObject } from '@/infra/storage';
 import { httpHostOf } from '@/utils/url';
 
-/** 一次发布：版本号 + 更新说明 + 下载地址 */
+/** 一次发布：版本号 + 更新说明（中文 / 英文）+ 下载地址 */
 export interface AppRelease {
     version: string;
     changeLog: readonly string[];
+    /** 英文更新说明；清单没写（旧版发布流程、发版时没写英文）时为空 */
+    changeLogEn: readonly string[];
     downloadUrls: readonly string[];
+}
+
+/** 按界面语言选更新说明：中文界面读 changeLog；其他语言读 changeLogEn，为空时回退中文 */
+export function changeLogFor(
+    release: AppRelease,
+    locale: string,
+): readonly string[] {
+    return locale.startsWith('zh') || release.changeLogEn.length === 0
+        ? release.changeLog
+        : release.changeLogEn;
+}
+
+/** 发布脚本给每条加的类型前缀：中文【修复】，英文 [Fixed] */
+const CHANGELOG_TAG =
+    /^(?:【([^】]{1,8})】|\[([A-Z][A-Za-z ]{2,15})\])\s*(\S[\s\S]*)$/;
+
+/** 拆出更新说明条目的类型前缀；没有前缀（旧清单、手写的条目）时 tag 为 null */
+export function splitChangeLogTag(line: string): {
+    tag: string | null;
+    text: string;
+} {
+    const match = CHANGELOG_TAG.exec(line);
+    const tag = match?.[1] ?? match?.[2];
+    const text = match?.[3];
+    return tag && text ? { tag, text } : { tag: null, text: line };
 }
 
 /** 检查结果：区分「已最新」与「取不到清单」，前者是结论、后者是失败 */
@@ -52,9 +79,9 @@ const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
  * 同一份文件的多个投递渠道，多源只为绕开网络封锁，不是多个发布源
  */
 const RELEASE_MANIFEST_URLS = [
-    'https://raw.githubusercontent.com/dyr1980/MusicFree/master/release/version.json',
-    'https://cdn.jsdelivr.net/gh/dyr1980/MusicFree@master/release/version.json',
-    'https://gcore.jsdelivr.net/gh/dyr1980/MusicFree@master/release/version.json',
+    'https://gitee.com/maotoumao/MusicFree/raw/master/release/version.json',
+    'https://raw.githubusercontent.com/maotoumao/MusicFree/master/release/version.json',
+    'https://cdn.jsdelivr.net/gh/maotoumao/MusicFree@master/release/version.json',
 ] as const;
 
 /** 单源超时（ms）：连不上就尽快放弃，别让用户对着转圈等三次 TCP 超时 */
@@ -66,6 +93,8 @@ const MAX_VERSION_LENGTH = 64;
 /** 更新说明条数与单条长度上限：对话框里读的东西，不是发行公告全文 */
 const MAX_CHANGELOG_LINES = 30;
 const MAX_CHANGELOG_LINE_LENGTH = 200;
+/** 英文同样内容约为中文两倍长，单条上限与发布脚本一致放宽到 400 */
+const MAX_CHANGELOG_EN_LINE_LENGTH = 400;
 
 /** 下载地址条数与长度上限 */
 const MAX_DOWNLOAD_URLS = 5;
@@ -77,6 +106,15 @@ const CONTROL_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
 
 function sanitizeLine(value: string): string {
     return value.replace(CONTROL_CHARS, '').trim();
+}
+
+/** 更新说明：非数组当空，只留字符串，条数与单条长度封顶，去掉空行 */
+function sanitizeChangeLog(value: unknown, maxLength: number): string[] {
+    return (Array.isArray(value) ? value : [])
+        .filter((line): line is string => typeof line === 'string')
+        .slice(0, MAX_CHANGELOG_LINES)
+        .map(line => sanitizeLine(line).slice(0, maxLength))
+        .filter(line => line.length > 0);
 }
 
 /**
@@ -117,12 +155,15 @@ function parseRelease(data: unknown): AppRelease | null {
     if (downloadUrls.length === 0) {
         return null;
     }
-    const changeLog = (Array.isArray(raw.changeLog) ? raw.changeLog : [])
-        .filter((line): line is string => typeof line === 'string')
-        .slice(0, MAX_CHANGELOG_LINES)
-        .map(line => sanitizeLine(line).slice(0, MAX_CHANGELOG_LINE_LENGTH))
-        .filter(line => line.length > 0);
-    return { version, changeLog, downloadUrls };
+    return {
+        version,
+        changeLog: sanitizeChangeLog(raw.changeLog, MAX_CHANGELOG_LINE_LENGTH),
+        changeLogEn: sanitizeChangeLog(
+            raw.changeLogEn,
+            MAX_CHANGELOG_EN_LINE_LENGTH,
+        ),
+        downloadUrls,
+    };
 }
 
 export class AppUpdate implements IAppUpdate {

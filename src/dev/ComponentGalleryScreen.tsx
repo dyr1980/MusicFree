@@ -53,7 +53,6 @@ import { showAlertDialog } from '@/widgets/overlays/AlertDialog';
 import { showAppUpdateDialog } from '@/widgets/overlays/AppUpdateDialog';
 import { showColorPickerPanel } from '@/widgets/overlays/ColorPickerPanel';
 import { showConfirmDialog } from '@/widgets/overlays/ConfirmDialog';
-import { showEqualizerPanel } from '@/widgets/overlays/EqualizerPanel';
 import {
     showPluginAlternativePanel,
     type PluginAlternativeOptions,
@@ -71,12 +70,21 @@ import type {
 const APP_UPDATE_DEMO_RELEASE = {
     version: '1.2.0',
     changeLog: [
-        '优化应用启动速度与首屏加载体验',
-        '新增播放队列的批量管理能力',
-        '改进本地音乐扫描的进度反馈',
-        '修复部分设备切换音频输出后无法继续播放的问题',
-        '修复横屏下少数面板内容显示不完整的问题',
-        '更新第三方开源许可清单',
+        '【新增】歌词支持逐字高亮',
+        '【新增】可显示插件提供的音译，默认关闭',
+        '【新增】支持通过链接或 .js 文件安装插件',
+        '【优化】更新提示按界面语言显示中文或英文',
+        '【修复】部分旧版下载的歌曲无法播放',
+        '【修复】插件说明里的表格显示错乱',
+        '旧清单里不带类型前缀的条目照常显示',
+    ],
+    changeLogEn: [
+        '[New] Word-by-word lyric highlighting',
+        '[New] Show plugin-provided transliterations (off by default)',
+        '[New] Install plugins from a link or a .js file',
+        '[Improved] Release notes follow the interface language',
+        '[Fixed] Some songs downloaded in 0.x failed to play',
+        '[Fixed] Tables in plugin usage guides displayed incorrectly',
     ],
     downloadUrls: [
         'https://example.com/download',
@@ -1855,9 +1863,6 @@ export default function ComponentGalleryScreen() {
                         }}
                     >
                         输入面板
-                    </Button>
-                    <Button size="sm" onPress={() => showEqualizerPanel()}>
-                        音效面板
                     </Button>
                 </Section>
             </ScrollView>

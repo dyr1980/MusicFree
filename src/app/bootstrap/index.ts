@@ -5,20 +5,25 @@
 import { showToast } from '@/components/overlay';
 import { appWidget } from '@/core/appWidget';
 import { audioEffect } from '@/core/audioEffect';
-import { download } from '@/core/download';
+import { cast } from '@/core/cast';
+import { download, downloadFileNameOf } from '@/core/download';
 import { floatingLyric } from '@/core/floatingLyric';
 import { history } from '@/core/history';
+import { localMusic, migrateLegacyDownloads } from '@/core/localMusic';
 import { lyric } from '@/core/lyric';
 import { mediaLibrary } from '@/core/mediaLibrary';
+import { mediaMeta } from '@/core/mediaMeta';
 import { player } from '@/core/player';
 import { playlist } from '@/core/playlist';
 import { pluginManager } from '@/core/plugin';
 import { sessionLyric } from '@/core/sessionLyric';
 import { sleepTimer } from '@/core/sleepTimer';
 import { t } from '@/i18n';
+import { isLocalPlatform } from '@/utils/media';
 
 import { assembleContainer } from '../container';
 
+import { subscribeCastNotices } from './castNotices';
 import { syncCustomNotificationButtons } from './customNotificationButtons';
 import { activateDeepLinkHandling, captureDeepLinks } from './deepLinkHandler';
 import { installErrorHandlers } from './errorHandlers';
@@ -36,7 +41,7 @@ import type { PlainKey } from '@/i18n';
 const PLAYBACK_ERROR_TOAST: Partial<Record<PlayerErrorCode, PlainKey>> = {
     invalidItem: 'feedback.playback.invalidItem',
     cellularBlocked: 'feedback.playback.cellularBlocked',
-    // 拉源失败 sourceUnavailable 暂不提示（渠道仍上报，待合适 UI 再定）
+    // 拉源失败 sourceUnavailable：在线平台暂不提示（渠道仍上报，待合适 UI 再定）；本地平台见 subscribeError
 };
 
 /** 启动首步：由 index.js 调；同步装配 + 异步启动，不 await 于渲染 */
@@ -58,7 +63,12 @@ export async function bootstrap(): Promise<void> {
     }
     // 播放失败按需弹提示（并非所有错误码都提示用户）；app 生命周期常驻订阅
     player.subscribeError(error => {
-        const messageKey = PLAYBACK_ERROR_TOAST[error.code];
+        // 本地曲拉不到源：文件在上次扫描后被移动 / 删除（库里还记着旧路径），或格式不支持 / 文件损坏
+        const messageKey =
+            error.code === 'sourceUnavailable' &&
+            isLocalPlatform(error.item.platform)
+                ? 'feedback.playback.localFileUnavailable'
+                : PLAYBACK_ERROR_TOAST[error.code];
         if (messageKey) {
             showToast(t(messageKey), { type: 'error' });
         }
@@ -83,12 +93,11 @@ export async function bootstrap(): Promise<void> {
         // player setup 失败不阻塞启动；会话恢复失败时保持空播放态
     }
     activateDeepLinkHandling();
-    try {
-        // 音效：EQ 需引擎 audioSessionId 就绪（player.setup 内建），故放其后；探测可用性 + 重放持久 EQ 配置
-        await audioEffect.setup();
-    } catch {
-        // 无 EQ / 原生缺失：可用性保持 false，入口自动隐藏
-    }
+    // 音效：原生音效链挂在播放引擎上（player.setup 内建），故放其后；迁移旧均衡器配置 + 把持久选择同步给原生
+    // 不 await：读回选择是同步的，包索引与引擎探测在后台完成，不拖后面的歌词等模块
+    audioEffect.setup().catch(() => {
+        // 原生缺失等意外：可用性置 false，入口自动隐藏
+    });
     // 歌词管理器：订阅切歌 / 进度；放 player.setup 后，好让 subscribeCurrentMusic 回放到已恢复的当前歌
     lyric.setup();
     try {
@@ -105,10 +114,14 @@ export async function bootstrap(): Promise<void> {
         }
     }
     // 车机与蓝牙：歌词放在歌词管理器之后（切歌时要晚于它清掉旧内容）；浏览树放在会话恢复之后，
-    // 首份快照即是恢复后的队列。均 Android-only，内部按平台守卫；两者互不牵连
+    // 首份快照即是恢复后的队列。投放只镜像原生状态，不依赖播放器。均 Android-only，内部按平台守卫；互不牵连
     for (const start of [
         () => sessionLyric.setup(),
         () => mediaLibrary.setup(),
+        () => {
+            cast.setup();
+            subscribeCastNotices();
+        },
     ]) {
         try {
             start();
@@ -126,6 +139,15 @@ export async function bootstrap(): Promise<void> {
     // 下载：初始化引擎 + 清上次进程残留的 `.part`
     // 放最后：它要扫盘，不该拖住前面那些用户能直接感知的初始化；内部恒 resolve
     await download.setup();
+    // 0.x 旧下载迁成新版下载并入库：要用到已就绪的下载目录；不 await，纯后台
+    migrateLegacyDownloads({
+        localMusic,
+        mediaMeta,
+        downloadDir: download.getDownloadDir(),
+        downloadFileNameOf,
+        hasPluginPlatform: platform =>
+            pluginManager.getByPlatform(platform) !== undefined,
+    }).catch(() => undefined);
 
     // 插件自动更新：开关开且距上次满一天才跑，全程静默；不 await，纯后台（内部恒 resolve）
     pluginManager.autoUpdate();

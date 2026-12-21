@@ -77,7 +77,7 @@ See the [releases page](https://github.com/maotoumao/MusicFree/releases) (replac
 ## FAQ and feedback
 
 - FAQ: [MusicFree Q&A](https://musicfree.catcat.work/qa/mobile.html)
-- **Please submit external contributions through issues. Pull requests from anyone other than the repository owner are automatically closed when opened or reopened.** To report a bug or suggest a feature, [open an issue](https://github.com/maotoumao/MusicFree/issues/new/choose) using a template. For bug reports, attach the error report if available. See [CONTRIBUTING.md](./CONTRIBUTING.md) for details. For problems with a specific plugin, contact its author.
+- **Please submit external contributions through GitHub issues. Only repository collaborators can open pull requests.** To report a bug or suggest a feature, [open an issue](https://github.com/maotoumao/MusicFree/issues/new/choose) using a template. For bug reports, attach the error report if available. See [CONTRIBUTING.md](./CONTRIBUTING.md) for details. For problems with a specific plugin, contact its author.
 - Questions and ideas: [Discussions](https://github.com/maotoumao/MusicFree/discussions)
 - Join the [QQ group 683467814](https://jq.qq.com/?_wv=1027&k=upVpi2k3) for technical discussion and tech chat (not a support group). For casual chat, use the [QQ channel](https://pd.qq.com/s/cyxnf0jj1).
 
@@ -125,7 +125,8 @@ Requires Node.js 22 (≥ 22.22.1), JDK 17 and the Android SDK (see `android/buil
 ```bash
 git submodule update --init --recursive
 npm ci
-npm run android
+npm start          # dev server (expo), keep it running
+npm run android    # in another terminal
 ```
 
 Checks: `npx tsc --noEmit`, `npm run lint`, `npm run depcruise`, `npx jest`.

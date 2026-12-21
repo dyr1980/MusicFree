@@ -16,6 +16,8 @@ import {
 } from '@/native/audioEngine';
 import { isLocalPlatform, isSameMediaRef, mediaKey } from '@/utils/media';
 
+import { nativeDisplayFields } from './nativeDisplay';
+import { skipIndexIn, type PlayQueue } from './queue';
 import { sourceCacheKey, type SourceCache } from './sourceCache';
 import {
     RepeatMode,
@@ -24,7 +26,6 @@ import {
     type PlayOptions,
 } from './types';
 
-import type { PlayQueue } from './queue';
 import type { SourceResolver } from './sourceResolver';
 import type { MusicItem, QualityKey } from '@/types';
 
@@ -48,6 +49,8 @@ interface Slot {
     quality: QualityKey;
     /** 本次 load occurrence 的首选文件；运行时态，不下发原生、不持久化 */
     preferredLocalPath?: string;
+    /** 本源地址播放出错后的重发：只走相似歌兜底；运行时态，同 preferredLocalPath */
+    similarOnly?: boolean;
 }
 
 /** SlotController 回读 Player 态 + 上报状态的回调 */
@@ -103,6 +106,8 @@ export class SlotController {
     readonly #retried = new Set<string>();
     /** 作为次曲被流量闸拦下的 load（slotId）；见 #onCellularBlocked */
     readonly #cellularBlockedSlots = new Set<number>();
+    /** 预取拉源失败的次曲 load（slotId）：原生切过去会复用这次失败、不再拉源，故切歌换新身份、晋升后的 E_RESOLVE 重拉一次 */
+    readonly #prefetchFailedSlots = new Set<number>();
     /** 出错延迟跳的取消句柄（可取消：用户命令 / 暂停 / seek / dispose 时取消） */
     #skipAbort: AbortController | null = null;
     /**
@@ -397,13 +402,8 @@ export class SlotController {
             }
             // 原地更新展示字段、保 Slot 对象引用：错误恢复 / 自动跳歌按引用比较判 occurrence，替换对象会误判 stale
             // 不动 duration：时长归引擎实测（onProgress），不由 getMusicInfo 覆盖，避免双源漂移
-            cur.audioItem = {
-                ...cur.audioItem,
-                title: item.title,
-                artist: item.artist,
-                album: item.album,
-                artwork: item.artwork,
-            };
+            const { title, artist, album, artwork } = nativeDisplayFields(item);
+            cur.audioItem = { ...cur.audioItem, title, artist, album, artwork };
             cur.item = item;
             await audioEngine.updateMeta(cur.audioItem);
         });
@@ -428,6 +428,7 @@ export class SlotController {
             {
                 allowSimilarFallback: true,
                 preferredLocalPath: match.slot.preferredLocalPath,
+                similarOnly: match.slot.similarOnly,
             },
         );
         if (this.#disposed) {
@@ -436,9 +437,15 @@ export class SlotController {
         if (!outcome.ok) {
             if (outcome.reason === 'cellularBlocked') {
                 this.#onCellularBlocked(match.slot.slotId);
+            } else if (match.which === 'next') {
+                this.#rememberSlot(
+                    this.#prefetchFailedSlots,
+                    match.slot.slotId,
+                );
             }
             return null;
         }
+        this.#prefetchFailedSlots.delete(match.slot.slotId);
         const resolved = outcome.source;
         const builtType = audioItem.streamType ?? StreamType.Progressive;
         if (resolved.streamType !== builtType) {
@@ -692,31 +699,26 @@ export class SlotController {
     }
 
     /** 跳 delta 格（+1 下一首 / -1 上一首，环绕），无视 Single */
-    async #skipBy(delta: number): Promise<void> {
+    async #skipBy(delta: 1 | -1): Promise<void> {
         const cur = this.#current;
         if (!cur) {
             return;
         }
+        // 落点规则与播放条预览共用（含当前曲已被移出队列时回队首）
         const idx = this.#queue.indexOf(cur.item);
-        let target: MusicItem | undefined;
-        if (idx < 0) {
-            // 当前曲已不在队列（播放中被移出后自然晋升而来）：没有相对位置可走，上 / 下一首都回到队首
-            target = this.#queue.at(0);
-        } else {
-            const targetIdx =
-                delta > 0
-                    ? this.#queue.nextIndexOf(idx)
-                    : this.#queue.prevIndexOf(idx);
-            target = targetIdx !== null ? this.#queue.at(targetIdx) : undefined;
-        }
+        const targetIdx = skipIndexIn(this.#queue.size, idx, delta);
+        const target =
+            targetIdx !== null ? this.#queue.at(targetIdx) : undefined;
         if (!target) {
             return;
         }
         // 目标正是已预取的 #next（非 Single 前进常见）→ 复用其 slot 保 slotId 一致 → Android 快路径无缝
+        // 预取时拉源失败的不复用：复用会把那次失败原样带过来，换新身份当场重拉
         if (
             delta > 0 &&
             this.#next &&
-            isSameMediaRef(this.#next.item, target)
+            isSameMediaRef(this.#next.item, target) &&
+            !this.#prefetchFailedSlots.has(this.#next.slotId)
         ) {
             await this.#advanceToPrefetched();
         } else {
@@ -753,7 +755,7 @@ export class SlotController {
         this.#hooks.onCurrentChange(promoted.item);
     }
 
-    /** 当前曲失败恢复：按错误码最多重解析一次，否则读策略停 / 跳 */
+    /** 当前曲失败恢复：按错误码最多重解析一次，开了换源再走一次相似歌，否则读策略停 / 跳 */
     async #recoverCurrent(slot: Slot, code: AudioErrorCode): Promise<void> {
         await this.#syncIntentFromNative();
         if (
@@ -770,19 +772,33 @@ export class SlotController {
         }
         const retryable =
             code === AudioErrorCode.Source ||
-            code === AudioErrorCode.Unsupported;
+            code === AudioErrorCode.Unsupported ||
+            (code === AudioErrorCode.Resolve &&
+                this.#prefetchFailedSlots.delete(slot.slotId));
         if (retryable && !this.#retried.has(cacheKey)) {
             this.#retried.add(cacheKey);
             this.#cache.invalidate(cacheKey); // 失效源 → 重解析拿新鲜结果
-            await this.#reloadCurrent(slot);
+            await this.#reloadCurrent(slot, slot.similarOnly);
             return;
         }
-        // 不可重试（E_DECODE / E_RESOLVE / E_UNKNOWN）或已重试过 → 停 / 跳
+        // 本插件给的地址仍播不了（同插件重解析多半还是那个坏地址）：开了换源就跳过本插件、只走相似歌再发一次
+        // E_RESOLVE 时解析阶段已试过相似歌；这一发本身就是相似歌时不再重复；本地歌不换（会绕过流量闸联网）
+        if (
+            code !== AudioErrorCode.Resolve &&
+            !slot.similarOnly &&
+            !isLocalPlatform(slot.item.platform) &&
+            this.#resolver.similarFallbackEnabled()
+        ) {
+            this.#cache.invalidate(cacheKey);
+            await this.#reloadCurrent(slot, true);
+            return;
+        }
+        // 不可重试或已重试过，且不换源 / 已换过 → 停 / 跳
         await this.#applyErrorPolicy(slot);
     }
 
     /** 重发当前槽（新 slotId + 重解析；顺带拾取新学到 / 已忘记的 streamType） */
-    async #reloadCurrent(slot: Slot): Promise<void> {
+    async #reloadCurrent(slot: Slot, similarOnly?: boolean): Promise<void> {
         if (this.#current !== slot || this.#intent === 'stopped') {
             return;
         }
@@ -790,6 +806,7 @@ export class SlotController {
             slot.item,
             slot.quality,
             slot.preferredLocalPath,
+            similarOnly,
         );
         await this.#commitRebuild(rebuilt, this.#renewedNext());
     }
@@ -945,6 +962,7 @@ export class SlotController {
                     this.#current.item,
                     this.#current.quality,
                     this.#current.preferredLocalPath,
+                    this.#current.similarOnly,
                 );
                 await this.#commitRebuild(rebuilt, this.#renewedNext());
             } else if (which === 'next' && this.#next?.slotId === slotId) {
@@ -973,7 +991,7 @@ export class SlotController {
     #onCellularBlocked(slotId: number): void {
         this.#reconcile(async () => {
             if (this.#next?.slotId === slotId) {
-                this.#rememberCellularBlocked(slotId);
+                this.#rememberSlot(this.#cellularBlockedSlots, slotId);
                 await audioEngine.setNext(null);
                 return;
             }
@@ -981,14 +999,14 @@ export class SlotController {
         });
     }
 
-    /** 记下被流量闸拦下的次曲 load；顺手清掉已不在两槽里的旧记录，集合至多两项 */
-    #rememberCellularBlocked(slotId: number): void {
-        for (const id of this.#cellularBlockedSlots) {
+    /** 记下某次次曲 load（流量闸拦下 / 预取拉源失败）；顺手清掉已不在两槽里的旧记录，集合至多两项 */
+    #rememberSlot(slots: Set<number>, slotId: number): void {
+        for (const id of slots) {
             if (id !== this.#current?.slotId && id !== this.#next?.slotId) {
-                this.#cellularBlockedSlots.delete(id);
+                slots.delete(id);
             }
         }
-        this.#cellularBlockedSlots.add(slotId);
+        slots.add(slotId);
     }
 
     /** 流量闸拦下当前曲：上报、停在本曲（slotId 不是当前曲或已停止则不动） */
@@ -1027,6 +1045,7 @@ export class SlotController {
         item: MusicItem,
         quality: QualityKey,
         preferredLocalPath?: string,
+        similarOnly?: boolean,
     ): Slot {
         const slotId = ++this.#slotSeq;
         const cacheKey = sourceCacheKey(item, quality);
@@ -1039,17 +1058,15 @@ export class SlotController {
                 slotId,
                 cacheKey,
                 streamType: this.#cache.getStreamType(cacheKey),
-                title: item.title,
-                artist: item.artist,
-                album: item.album,
-                artwork: item.artwork,
-                duration: item.duration,
+                // 类型不对的展示字段会让原生拒掉整次下发，只给合法的（#746）
+                ...nativeDisplayFields(item),
                 // 本地歌的内嵌封面走本地插件那条 TagLib 链路，原生不必再解一份落缓存
                 extractEmbeddedArtwork: !isLocalPlatform(item.platform),
             },
             item,
             quality,
             preferredLocalPath,
+            similarOnly,
         };
     }
 

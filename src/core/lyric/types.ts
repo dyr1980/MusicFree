@@ -18,10 +18,15 @@ export interface LyricMeta {
     [tag: string]: string | number | undefined;
 }
 
+/** 配在原文行上的两类伴随文本：译文 / 音译（合并规则相同，各自独立） */
+export type CompanionRole = 'translation' | 'romanization';
+
 /** parseLyric 的可选参数 */
 export interface ParseLyricOptions {
     /** 翻译轨：**两轨都有时间轴**时按时间戳合并，否则按非空行的行号逐行配 */
     translation?: string;
+    /** 音译轨：合并规则与翻译轨相同 */
+    romanization?: string;
 }
 
 /** parseLyric 的结果 */
@@ -71,6 +76,8 @@ export interface LyricState {
     lines: ParsedLyric;
     meta: LyricMeta;
     hasTranslation: boolean;
+    /** 是否有行带音译（与 hasTranslation 对应） */
+    hasRomanization: boolean;
     /** 是否含真实时间轴（false = 纯文本降级，无当前行、不可按行定位） */
     timed: boolean;
     /** 这份词是插件默认的、关联来的、还是用户自己编的（供歌词页决定给不给「恢复默认歌词」） */
@@ -85,7 +92,10 @@ export interface LyricOffset {
     user: number;
 }
 
-/** 某首歌此刻实际会用的那份词与它的来源；text 为 null 表示取不到 */
+/**
+ * 某首歌此刻实际会用的那份词与它的来源；text 为 null 表示取不到
+ * text 恒为行级文本：来源是结构化歌词（逐字）时，已换成由歌词行生成的 LRC
+ */
 export interface EffectiveLyric {
     text: LyricText | null;
     origin: LyricOrigin;
@@ -115,6 +125,7 @@ export interface ILyric {
     /**
      * 取 target 此刻实际会用的那份词与来源，供编辑器预填
      * 与播放取词同一条链路（自定义词 / 关联来源的词 / 插件默认词），因此也共用文件缓存
+     * 只给标准行级 LRC：逐字时间、音译、背景人声标记不带出去，保存后这首歌即为行级歌词
      */
     getEffectiveLyric(target: MusicItem): Promise<EffectiveLyric>;
     /**
@@ -126,6 +137,11 @@ export interface ILyric {
     setCustomLyric(target: MusicItem, text: LyricText | null): Promise<void>;
     /** 订阅「当前要显示的歌词内容」；订阅即回放当前快照，返回退订。供桌面歌词等 core 用 */
     subscribeLyricContent(cb: (content: LyricContent) => void): () => void;
+    /**
+     * 订阅整首歌词的行级 LRC（只含正文，时间戳已按有效偏移校正）；无时间轴的词为 null
+     * 订阅即回放当前快照，返回退订。供车机歌词用
+     */
+    subscribeSyncedLrc(cb: (lrc: string | null) => void): () => void;
 }
 
 /** 构造注入依赖 */

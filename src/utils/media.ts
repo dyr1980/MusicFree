@@ -1,5 +1,6 @@
 import CryptoJS from 'crypto-js';
 
+import { stripFileScheme } from '@/utils/path';
 import { minDistance } from '@/utils/text';
 
 import type { MediaRef, MusicItem, QualityKey } from '@/types';
@@ -125,12 +126,31 @@ export function coerceMusicItem(value: unknown): MusicItem | null {
     return null;
 }
 
+/** 歌词正文：非空白字符串（插件常给只有空白的占位） */
+export function isNonBlankLyric(value: unknown): value is string {
+    return typeof value === 'string' && value.trim() !== '';
+}
+
+/** 旧歌词协议里的歌词地址：只认 http(s) */
+export function isLyricUrl(value: unknown): value is string {
+    return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
 /** 裸本地路径 → file:// URI：已带 scheme 原样返回，否则每段 encodeURIComponent 编码（含 # ? % 空格 中文安全，media3 会解码） */
 export function localPathToUri(path: string): string {
     if (/^[a-z]+:\/\//i.test(path)) {
         return path;
     }
     return `file://${path.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/**
+ * 本地文件锚点（mediaMeta.getLocalFiles 的 path）→ file:// URI
+ * 新版锚点是裸路径；0.x 锚点是 `'file://' + 原始路径`（未编码），直接交给 localPathToUri 会原样返回，
+ * 文件名里的 # / % 被播放器当成 URI 语法而打不开。先剥 scheme 再按裸路径编码（不 decode，见 stripFileScheme）
+ */
+export function localAnchorToUri(path: string): string {
+    return localPathToUri(stripFileScheme(path));
 }
 
 /** file:// URI → 裸本地路径：剥 file:// + 每段 decodeURIComponent（与 localPathToUri 对称）；非 file:// 原样返回 */
